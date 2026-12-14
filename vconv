@@ -7,6 +7,8 @@
 #                       moins compatible : OK Apple, Android récents, navigateurs)
 #   -q, --crf N         qualité (plus bas = meilleur, plus gros). Défaut : 20 (H.264), 22 (H.265)
 #   -p, --preset P      vitesse x264/x265 (ultrafast ... veryslow). Défaut : slow
+#   -r, --max-res N     plafonne la résolution (côté court) : 2160, 1440, 1080, 720, 480
+#                       (jamais d'agrandissement)
 #   -o, --output CHEMIN fichier de sortie (une seule entrée) ou dossier de sortie (lot)
 #   -f, --force         écrase la sortie si elle existe
 #   -h, --help          affiche cette aide
@@ -16,17 +18,21 @@
 
 set -u
 
-usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 die() { printf 'vconv : %s\n' "$*" >&2; exit 1; }
 warn() { printf 'vconv : %s\n' "$*" >&2; }
 
-codec=h264 crf='' preset=slow force=0 output=''
+codec=h264 crf='' preset=slow force=0 output='' maxres=0
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -x|--hevc)   codec=hevc ;;
     -q|--crf)    [ $# -ge 2 ] || die "$1 demande une valeur"; crf=$2; shift ;;
     -p|--preset) [ $# -ge 2 ] || die "$1 demande une valeur"; preset=$2; shift ;;
+    -r|--max-res) [ $# -ge 2 ] || die "$1 demande une valeur"
+                 case "$2" in 2160|1440|1080|720|480) maxres=$2 ;;
+                   *) die "résolution invalide : $2 (2160, 1440, 1080, 720 ou 480)" ;; esac
+                 shift ;;
     -o|--output) [ $# -ge 2 ] || die "$1 demande une valeur"; output=$2; shift ;;
     -f|--force)  force=1 ;;
     -h|--help)   usage 0 ;;
@@ -131,6 +137,19 @@ convert_one() {
   [ -n "$vcodec" ] || { warn "aucune piste vidéo dans $in"; return 1; }
   acodec=$(p -select_streams a:0 -show_entries stream=codec_name)
   pixfmt=$(p -select_streams v:0 -show_entries stream=pix_fmt)
+  local w h vf size_note=''
+  w=$(p -select_streams v:0 -show_entries stream=width)
+  h=$(p -select_streams v:0 -show_entries stream=height)
+  vf='scale=trunc(iw/2)*2:trunc(ih/2)*2'
+  if [ "$maxres" -gt 0 ] && [ -n "$w" ] && [ -n "$h" ]; then
+    if [ "$w" -ge "$h" ] && [ "$h" -gt "$maxres" ]; then
+      vf="scale=-2:$maxres:flags=lanczos"
+      size_note=" $(( (w * maxres / h + 1) / 2 * 2 ))x$maxres"
+    elif [ "$w" -lt "$h" ] && [ "$w" -gt "$maxres" ]; then
+      vf="scale=$maxres:-2:flags=lanczos"
+      size_note=" ${maxres}x$(( (h * maxres / w + 1) / 2 * 2 ))"
+    fi
+  fi
   dur=$(p -show_entries format=duration)
   case "$dur" in ''|N/A) dur=$(p -select_streams v:0 -show_entries stream=duration) ;; esac
   dur_us=$(awk -v d="${dur:-0}" 'BEGIN { if (d+0 > 0) printf "%d", d*1000000; else print 0 }')
@@ -148,8 +167,8 @@ convert_one() {
   if [ "$acodec" = aac ]; then aenc=(-c:a copy); else aenc=(-c:a aac -b:a 160k); fi
 
   [ "$n" -gt 1 ] || printf '%s → %s\n' "$in" "$out"
-  printf 'vidéo %s → %s (crf %s, %s), audio %s → %s\n' \
-    "$vcodec" "$([ "$codec" = hevc ] && echo H.265 || echo H.264)" "$q" "$preset" \
+  printf 'vidéo %s %sx%s → %s%s (crf %s, %s), audio %s → %s\n' \
+    "$vcodec" "$w" "$h" "$([ "$codec" = hevc ] && echo H.265 || echo H.264)" "$size_note" "$q" "$preset" \
     "${acodec:-aucun}" "$([ -z "$acodec" ] && echo - || { [ "$acodec" = aac ] && echo copie || echo AAC; })"
 
   local start status
@@ -157,7 +176,7 @@ convert_one() {
   current_out=$out
   ffmpeg -nostdin -hide_banner -loglevel error -y -i "$in" \
     -map 0:v:0 -map '0:a?' -map_metadata 0 -sn -dn \
-    -vf 'scale=trunc(iw/2)*2:trunc(ih/2)*2' \
+    -vf "$vf" \
     "${venc[@]}" "${aenc[@]}" -movflags +faststart \
     -progress pipe:1 -nostats "$out" 2>"$log" |
   while IFS='=' read -r key val; do

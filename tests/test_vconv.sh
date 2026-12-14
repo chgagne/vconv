@@ -115,6 +115,36 @@ test_output_equals_input() {
   assert_contains "$(cat err)" "fichier d'entrée"
 }
 
+# --- Plafond de résolution (tâche 3) ----------------------------------------
+
+test_maxres_landscape() {
+  make_clip clip.mkv --size 1280x720
+  "$VCONV" -p ultrafast -r 480 clip.mkv >/dev/null 2>&1; assert_eq $? 0 code
+  local w h; w=$(probe clip_conv.mp4 stream=width); h=$(probe clip_conv.mp4 stream=height)
+  assert_eq "$h" 480 hauteur
+  assert_eq $((w % 2)) 0 "largeur paire"
+  case "$w" in 852|854) ;; *) _fail "largeur $w" ;; esac
+}
+
+test_maxres_portrait() {
+  make_clip clip.mkv --size 720x1280
+  "$VCONV" -p ultrafast -r 480 clip.mkv >/dev/null 2>&1; assert_eq $? 0 code
+  assert_eq "$(probe clip_conv.mp4 stream=width)" 480 largeur
+  case "$(probe clip_conv.mp4 stream=height)" in 852|854) ;; *) _fail "hauteur" ;; esac
+}
+
+test_maxres_no_upscale() {
+  make_clip clip.mkv
+  "$VCONV" -p ultrafast -r 720 clip.mkv >/dev/null 2>&1; assert_eq $? 0 code
+  assert_eq "$(probe clip_conv.mp4 stream=width)x$(probe clip_conv.mp4 stream=height)" 640x360 taille
+}
+
+test_maxres_invalid() {
+  make_clip clip.mkv
+  "$VCONV" -r 999 clip.mkv >/dev/null 2>&1; assert_ne $? 0 code
+  assert_no_file clip_conv.mp4
+}
+
 # --- Lanceur ----------------------------------------------------------------
 
 if [ $# -gt 0 ]; then tests=("$@")
