@@ -5,6 +5,8 @@ import VConvCore
 /// État de la fenêtre unique : vide, prêt, encodage, terminé, échec.
 @MainActor @Observable
 final class AppModel {
+    static let shared = AppModel()
+
     enum Phase {
         case empty
         case ready(URL, SourceInfo)
