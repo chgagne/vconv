@@ -182,6 +182,65 @@ test_hw_q_range() {
   assert_no_file clip_conv.mp4
 }
 
+# --- Mode --machine et SIGTERM (tâche 5) ------------------------------------
+
+TAB=$'\t'
+# Vérifie que chaque ligne de stdout a une forme connue du protocole.
+check_machine_lines() {
+  local bad
+  bad=$(grep -v -E "^(BATCH${TAB}[0-9]+|START${TAB}[0-9]+${TAB}[^${TAB}]+${TAB}[^${TAB}]+${TAB}(-1|[0-9]+(\.[0-9]+)?)|PROG${TAB}[0-9]+${TAB}(-1|[0-9]+)${TAB}[^${TAB}]*${TAB}-?[0-9]+|DONE${TAB}[0-9]+${TAB}[0-9]+${TAB}[0-9]+${TAB}[0-9]+(\.[0-9]+)?|SKIP${TAB}[0-9]+${TAB}[^${TAB}]+${TAB}[^${TAB}]*|FAIL${TAB}[0-9]+${TAB}[^${TAB}]+${TAB}[^${TAB}]*|END${TAB}[0-9]+${TAB}[0-9]+${TAB}[0-9]+)$" "$1")
+  [ -z "$bad" ] || _fail "lignes hors protocole : $bad"
+}
+
+test_machine_single() {
+  make_clip clip.mkv
+  "$VCONV" --machine -p ultrafast clip.mkv >out 2>/dev/null; assert_eq $? 0 code
+  check_machine_lines out
+  assert_eq "$(sed -n 1p out)" "BATCH${TAB}1" BATCH
+  assert_contains "$(sed -n 2p out)" "START${TAB}1${TAB}clip.mkv${TAB}clip_conv.mp4${TAB}2"
+  grep -q "^PROG${TAB}1${TAB}" out || _fail "aucune ligne PROG"
+  grep -q "^DONE${TAB}1${TAB}" out || _fail "aucune ligne DONE"
+  assert_eq "$(tail -1 out)" "END${TAB}1${TAB}0${TAB}0" END
+}
+
+test_machine_batch_skip_fail() {
+  make_clip a.mkv; make_clip b.mkv; echo garde > b_conv.mp4; echo texte > c.mp4
+  "$VCONV" --machine -p ultrafast a.mkv b.mkv c.mp4 >out 2>/dev/null; assert_ne $? 0 code
+  check_machine_lines out
+  grep -q "^SKIP${TAB}2${TAB}b.mkv${TAB}" out || _fail "SKIP 2"
+  grep -q "^FAIL${TAB}3${TAB}c.mp4${TAB}" out || _fail "FAIL 3"
+  assert_eq "$(tail -1 out)" "END${TAB}1${TAB}1${TAB}1" END
+}
+
+test_machine_unknown_duration() {
+  make_clip clip.mp4
+  ffmpeg -nostdin -v error -i clip.mp4 -an -c:v copy -bsf:v h264_mp4toannexb clip.h264
+  assert_eq "$(ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 clip.h264)" N/A "durée source"
+  "$VCONV" --machine -p ultrafast clip.h264 >out 2>/dev/null; assert_eq $? 0 code
+  check_machine_lines out
+  grep -q "^START${TAB}1${TAB}.*${TAB}-1$" out || _fail "START sans -1"
+  grep -q "^PROG${TAB}1${TAB}-1${TAB}" out || _fail "PROG sans -1"
+  grep -q "^DONE${TAB}1${TAB}" out || _fail "aucune ligne DONE"
+}
+
+test_sigterm_cleanup() {
+  make_clip clip.mkv --size 1280x720 --secs 20
+  "$VCONV" --machine -p veryslow "$PWD/clip.mkv" >out 2>/dev/null &
+  local pid=$! k=0
+  while ! grep -q '^PROG' out && [ $k -lt 300 ]; do sleep 0.1; k=$((k + 1)); done
+  grep -q '^PROG' out || _fail "aucune progression avant SIGTERM"
+  kill -TERM $pid
+  k=0
+  while kill -0 $pid 2>/dev/null && [ $k -lt 20 ]; do sleep 0.1; k=$((k + 1)); done
+  kill -0 $pid 2>/dev/null && { _fail "toujours vivant 2 s après SIGTERM"; kill -9 $pid; }
+  wait $pid; local code=$?
+  case $code in 143|130) ;; *) _fail "code $code" ;; esac
+  sleep 0.2
+  assert_no_file clip_conv.mp4
+  pgrep -f "$PWD/clip_conv.mp4" >/dev/null && { _fail "ffmpeg restant"; pkill -f "$PWD/clip_conv.mp4"; }
+  return 0
+}
+
 # --- Lanceur ----------------------------------------------------------------
 
 if [ $# -gt 0 ]; then tests=("$@")

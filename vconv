@@ -16,6 +16,7 @@
 #                       (jamais d'agrandissement)
 #   -o, --output CHEMIN fichier de sortie (une seule entrée) ou dossier de sortie (lot)
 #   -f, --force         écrase la sortie si elle existe
+#       --machine       progression lisible par machine sur stdout (pour l'app)
 #   -h, --help          affiche cette aide
 # Sortie par défaut : <entree sans extension>_conv.mp4, dans le même dossier.
 # Un dossier est parcouru sans récursion (extensions vidéo courantes ; les
@@ -27,11 +28,11 @@ set -u
 HW_Q_H264=65
 HW_Q_HEVC=60
 
-usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 die() { printf 'vconv : %s\n' "$*" >&2; exit 1; }
 warn() { printf 'vconv : %s\n' "$*" >&2; }
 
-codec=h264 crf='' preset=slow force=0 output='' maxres=0 hw=0 preset_set=0
+codec=h264 crf='' preset=slow force=0 output='' maxres=0 hw=0 preset_set=0 machine=0
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -45,6 +46,7 @@ while [ $# -gt 0 ]; do
                  shift ;;
     -o|--output) [ $# -ge 2 ] || die "$1 demande une valeur"; output=$2; shift ;;
     -f|--force)  force=1 ;;
+    --machine)   machine=1 ;;
     -h|--help)   usage 0 ;;
     --)          shift; while [ $# -gt 0 ]; do args+=("$1"); shift; done; break ;;
     -*)          die "option inconnue : $1 (voir vconv -h)" ;;
@@ -117,6 +119,7 @@ out_for() {  # out_for <entree>
 
 # --- Utilitaires d'affichage ------------------------------------------------
 bar() {  # bar <fraction 0..1000> <vitesse> <eta>
+  [ "$machine" -eq 1 ] && return 0
   local permil=$1 width=40 filled
   filled=$(( permil * width / 1000 ))
   printf '\r[%s%s] %3d.%d %%  %s  reste %s ' \
@@ -129,29 +132,39 @@ sz() { stat -f %z "$1"; }
 hum() { awk -v b="$1" 'BEGIN { split("o Ko Mo Go To", u); i=1; while (b>=1024 && i<5) { b/=1024; i++ } printf "%.1f %s", b, u[i] }'; }
 plural() { [ "$1" -gt 1 ] && printf '%d %ss' "$1" "$2" || printf '%d %s' "$1" "$2"; }
 
+# --- Sorties : humaine (stdout) ou protocole machine ------------------------
+say() { [ "$machine" -eq 1 ] || printf "$@"; }
+emit() {  # emit CHAMP... : une ligne, champs séparés par des tabulations
+  [ "$machine" -eq 1 ] || return 0
+  local IFS=$'\t'; printf '%s\n' "$*"
+}
+one_line() { printf '%s' "$1" | tr '\t\r\n' '   '; }
+
 # --- Conversion d'un fichier -------------------------------------------------
 # convert_one <i> <n> <entree> <sortie> : 0 réussi, 2 sauté, 1 échec.
-# Met à jour last_in_bytes / last_out_bytes en cas de réussite.
-current_out='' log=''
+# Réussite : last_in_bytes / last_out_bytes. Échec : fail_msg. Saut : skip_msg.
+current_out='' ffpid='' log='' prog=''
+fail() { fail_msg=$1; warn "$1"; return 1; }
 convert_one() {
   local i=$1 n=$2 in=$3 out=$4
-  [ "$n" -gt 1 ] && printf '[%d/%d] %s → %s\n' "$i" "$n" "$in" "$out"
-  if [ ! -f "$in" ]; then warn "fichier introuvable : $in"; return 1; fi
+  fail_msg='' skip_msg=''
+  [ "$n" -gt 1 ] && say '[%d/%d] %s → %s\n' "$i" "$n" "$in" "$out"
+  [ -f "$in" ] || { fail "fichier introuvable : $in"; return 1; }
   if [ "$(abspath "$in")" = "$(abspath "$out")" ]; then
-    warn "la sortie ne peut pas être le fichier d'entrée : $in"; return 1
+    fail "la sortie ne peut pas être le fichier d'entrée : $in"; return 1
   fi
-  if [ ! -d "$(dirname -- "$out")" ]; then
-    warn "dossier de sortie inexistant : $(dirname -- "$out")"; return 1
-  fi
+  [ -d "$(dirname -- "$out")" ] || { fail "dossier de sortie inexistant : $(dirname -- "$out")"; return 1; }
   if [ -e "$out" ] && [ "$force" -eq 0 ]; then
-    if [ "$batch" -eq 1 ]; then warn "sauté, la sortie existe déjà : $out"; return 2; fi
-    warn "$out existe déjà (utiliser -f pour l'écraser)"; return 1
+    if [ "$batch" -eq 1 ]; then
+      skip_msg="la sortie existe déjà"; warn "sauté, la sortie existe déjà : $out"; return 2
+    fi
+    fail "$out existe déjà (utiliser -f pour l'écraser)"; return 1
   fi
 
-  local p vcodec acodec pixfmt dur dur_us q venc aenc pf
+  local vcodec acodec pixfmt dur dur_us q venc aenc pf
   p() { ffprobe -v error "$@" -of default=nw=1:nk=1 "$in" 2>/dev/null | head -1; }
   vcodec=$(p -select_streams v:0 -show_entries stream=codec_name)
-  [ -n "$vcodec" ] || { warn "aucune piste vidéo dans $in"; return 1; }
+  [ -n "$vcodec" ] || { fail "aucune piste vidéo dans $in"; return 1; }
   acodec=$(p -select_streams a:0 -show_entries stream=codec_name)
   pixfmt=$(p -select_streams v:0 -show_entries stream=pix_fmt)
   local w h vf size_note=''
@@ -195,81 +208,112 @@ convert_one() {
   fi
   if [ "$acodec" = aac ]; then aenc=(-c:a copy); else aenc=(-c:a aac -b:a 160k); fi
 
-  [ "$n" -gt 1 ] || printf '%s → %s\n' "$in" "$out"
-  printf 'vidéo %s %sx%s → %s%s (%s), audio %s → %s\n' \
+  [ "$n" -gt 1 ] || say '%s → %s\n' "$in" "$out"
+  say 'vidéo %s %sx%s → %s%s (%s), audio %s → %s\n' \
     "$vcodec" "$w" "$h" "$([ "$codec" = hevc ] && echo H.265 || echo H.264)" "$size_note" "$mode" \
     "${acodec:-aucun}" "$([ -z "$acodec" ] && echo - || { [ "$acodec" = aac ] && echo copie || echo AAC; })"
+  emit START "$i" "$(one_line "$in")" "$(one_line "$out")" \
+    "$(awk -v d="$dur_us" 'BEGIN { if (d > 0) printf "%.3f", d/1000000; else print -1 }')"
 
-  local start status
+  # ffmpeg en arrière-plan + wait : la trappe INT/TERM agit immédiatement
+  # (bash diffère les trappes tant qu'une commande tourne au premier plan).
+  local start status seen=0
   start=$(date +%s)
+  : > "$prog"
   current_out=$out
   ffmpeg -nostdin -hide_banner -loglevel error -y -i "$in" \
     -map 0:v:0 -map '0:a?' -map_metadata 0 -sn -dn \
     -vf "$vf" \
     "${venc[@]}" "${aenc[@]}" -movflags +faststart \
-    -progress pipe:1 -nostats "$out" 2>"$log" |
-  while IFS='=' read -r key val; do
-    case "$key" in
-      out_time_us) t=$val ;;
-      speed) sp=$val ;;
-      progress)
-        t=${t:-0}; case "$t" in N/A|-*) t=0 ;; esac
-        if [ "$dur_us" -gt 0 ]; then
-          permil=$(( t * 1000 / dur_us )); [ $permil -gt 1000 ] && permil=1000
-          el=$(( $(date +%s) - start ))
-          if [ $permil -gt 5 ]; then eta=$(fmt_t $(( el * (1000 - permil) / permil ))); else eta='?'; fi
-          [ "$val" = end ] && permil=1000 eta=$(fmt_t 0)
-          bar "$permil" "${sp:-?}" "$eta"
-        else
-          printf '\r%s encodé  %s ' "$(fmt_t $(( t / 1000000 )))" "${sp:-?}"
-        fi ;;
-    esac
+    -progress "$prog" -nostats "$out" 2>"$log" &
+  ffpid=$!
+  while kill -0 "$ffpid" 2>/dev/null; do
+    sleep 0.5
+    report_progress
   done
-  status=${PIPESTATUS[0]}
-  printf '\n'
+  wait "$ffpid"; status=$?
+  ffpid=''
+  report_progress
+  say '\n'
   current_out=''
 
   if [ "$status" -ne 0 ]; then
     rm -f "$out"
+    fail_msg=$(grep -v '^[[:space:]]*$' "$log" | tail -1)
+    fail_msg=$(one_line "${fail_msg:-échec de ffmpeg (code $status)}")
     warn "échec de ffmpeg (code $status) sur $in"
     tail -20 "$log" >&2
     return 1
   fi
 
   last_in_bytes=$(sz "$in") last_out_bytes=$(sz "$out")
-  printf 'Terminé en %s : %s → %s (%s %% de l'\''original)\n' \
-    "$(fmt_t $(( $(date +%s) - start )))" "$(hum "$last_in_bytes")" "$(hum "$last_out_bytes")" \
+  last_secs=$(( $(date +%s) - start ))
+  say 'Terminé en %s : %s → %s (%s %% de l'\''original)\n' \
+    "$(fmt_t "$last_secs")" "$(hum "$last_in_bytes")" "$(hum "$last_out_bytes")" \
     "$(awk -v a="$last_out_bytes" -v b="$last_in_bytes" 'BEGIN { printf "%.0f", 100*a/b }')"
   [ "$last_out_bytes" -ge "$last_in_bytes" ] \
     && warn "attention : la sortie n'est pas plus petite (source déjà bien compressée ?)."
   return 0
 }
 
-# --- Boucle principale -------------------------------------------------------
-log=$(mktemp -t vconv)
-on_signal() {
-  printf '\n'
-  [ -n "$current_out" ] && rm -f "$current_out"
-  rm -f "$log"
-  warn "interrompu"
-  exit 130
+# Lit le dernier bloc complet du fichier -progress ; affiche la barre ou émet
+# PROG, une fois par nouveau bloc.
+report_progress() {
+  local blocks t sp state permil el eta
+  blocks=$(grep -c '^progress=' "$prog" 2>/dev/null)
+  [ "${blocks:-0}" -gt "$seen" ] || return 0
+  seen=$blocks
+  eval "$(awk -F= '
+    $1 == "out_time_us" { t = $2 } $1 == "speed" { sp = $2 }
+    $1 == "progress" { lt = t; lsp = sp; st = $2 }
+    END { gsub(/[^0-9]/, "", lt); gsub(/[ \047]/, "", lsp)
+          printf "t=%s sp=%s state=%s\n", (lt == "" ? 0 : lt), (lsp == "" ? "?" : lsp), st }' "$prog")"
+  el=$(( $(date +%s) - start ))
+  if [ "$dur_us" -gt 0 ]; then
+    permil=$(( t * 1000 / dur_us )); [ $permil -gt 1000 ] && permil=1000
+    [ "$state" = end ] && permil=1000
+    if [ "$state" = end ]; then eta=0
+    elif [ $permil -gt 5 ]; then eta=$(( el * (1000 - permil) / permil ))
+    else eta=-1; fi
+    emit PROG "$i" "$permil" "$sp" "$eta"
+    if [ "$eta" -ge 0 ]; then bar "$permil" "$sp" "$(fmt_t $eta)"; else bar "$permil" "$sp" '?'; fi
+  else
+    emit PROG "$i" -1 "$sp" -1
+    say '\r%s encodé  %s ' "$(fmt_t $(( t / 1000000 )))" "$sp"
+  fi
 }
-trap on_signal INT TERM
 
+# --- Boucle principale -------------------------------------------------------
+log=$(mktemp -t vconv) prog=$(mktemp -t vconvp)
+on_signal() {  # on_signal <code de sortie>
+  trap '' INT TERM
+  if [ -n "$ffpid" ]; then kill -TERM "$ffpid" 2>/dev/null; wait "$ffpid" 2>/dev/null; fi
+  [ -n "$current_out" ] && rm -f "$current_out"
+  rm -f "$log" "$prog"
+  say '\n'
+  warn "interrompu"
+  exit "$1"
+}
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+
+emit BATCH "$n"
 ok=0 skipped=0 failed=0 tot_in=0 tot_out=0 i=0
 for in in "${inputs[@]}"; do
   i=$((i + 1))
   convert_one "$i" "$n" "$in" "$(out_for "$in")"
   case $? in
-    0) ok=$((ok + 1)); tot_in=$((tot_in + last_in_bytes)); tot_out=$((tot_out + last_out_bytes)) ;;
-    2) skipped=$((skipped + 1)) ;;
-    *) failed=$((failed + 1)) ;;
+    0) ok=$((ok + 1)); tot_in=$((tot_in + last_in_bytes)); tot_out=$((tot_out + last_out_bytes))
+       emit DONE "$i" "$last_in_bytes" "$last_out_bytes" "$last_secs" ;;
+    2) skipped=$((skipped + 1)); emit SKIP "$i" "$(one_line "$in")" "$skip_msg" ;;
+    *) failed=$((failed + 1)); emit FAIL "$i" "$(one_line "$in")" "$fail_msg" ;;
   esac
 done
-rm -f "$log"
+rm -f "$log" "$prog"
+emit END "$ok" "$skipped" "$failed"
 
 if [ "$n" -gt 1 ]; then
-  printf 'Bilan : %s, %s, %s — %s → %s\n' \
+  say 'Bilan : %s, %s, %s — %s → %s\n' \
     "$(plural $ok réussi)" "$(plural $skipped sauté)" "$(plural $failed échoué)" \
     "$(hum $tot_in)" "$(hum $tot_out)"
 fi
