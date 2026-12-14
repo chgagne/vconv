@@ -3,8 +3,6 @@ import Foundation
 /// Plafond de résolution (côté court de l'image) ; `.original` : aucun.
 public enum MaxResolution: Int, CaseIterable, Sendable {
     case original = 0, p2160 = 2160, p1440 = 1440, p1080 = 1080, p720 = 720, p480 = 480
-
-    public var label: String { self == .original ? "Originale" : "\(rawValue)p" }
 }
 
 /// Les quelques choix offerts par l'app, traduits en arguments du script.

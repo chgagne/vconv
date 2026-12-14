@@ -1,12 +1,13 @@
 import AppKit
 import UniformTypeIdentifiers
+import VConvCore
 
 /// Dialogues d'ouverture et d'enregistrement.
 @MainActor
 enum Panels {
     /// Extensions reconnues par le script.
     static let videoExtensions = ["mp4", "m4v", "mov", "mkv", "avi", "wmv", "flv", "webm",
-                                  "mts", "m2ts", "ts", "mpg", "mpeg", "3gp"]
+                                  "mts", "m2ts", "ts", "mpg", "mpeg", "3gp", "ogv", "ogg"]
 
     static func open() -> URL? {
         let panel = NSOpenPanel()
@@ -14,7 +15,7 @@ enum Panels {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [.movie] + videoExtensions.compactMap { UTType(filenameExtension: $0) }
-        panel.prompt = "Ouvrir"
+        panel.prompt = Texts().open.replacingOccurrences(of: "…", with: "")
         return panel.runModal() == .OK ? panel.url : nil
     }
 
@@ -25,7 +26,7 @@ enum Panels {
         panel.nameFieldStringValue = source.deletingPathExtension().lastPathComponent + "_conv.mp4"
         panel.allowedContentTypes = [.mpeg4Movie]
         panel.canCreateDirectories = true
-        panel.prompt = "Compresser"
+        panel.prompt = Texts().compressButton
         return panel.runModal() == .OK ? panel.url : nil
     }
 }

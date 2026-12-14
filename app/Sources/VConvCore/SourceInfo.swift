@@ -11,13 +11,25 @@ public struct SourceInfo: Equatable, Sendable {
     public let height: Int
     public let videoCodec: String
     public let fileSize: Int64
+    public let pixelFormat: String?
+    public let colorTransfer: String?
 
-    public init(duration: Double?, width: Int, height: Int, videoCodec: String, fileSize: Int64) {
+    public init(duration: Double?, width: Int, height: Int, videoCodec: String, fileSize: Int64,
+                pixelFormat: String? = nil, colorTransfer: String? = nil) {
         self.duration = duration
         self.width = width
         self.height = height
         self.videoCodec = videoCodec
         self.fileSize = fileSize
+        self.pixelFormat = pixelFormat
+        self.colorTransfer = colorTransfer
+    }
+
+    /// HDR (PQ ou HLG) en 10 bits ou plus : le script l'encode en H.265 10 bits.
+    public var isHDR: Bool {
+        guard let trc = colorTransfer, trc == "smpte2084" || trc == "arib-std-b67",
+              let pix = pixelFormat else { return false }
+        return ["10le", "10be", "12le", "12be"].contains { pix.hasSuffix($0) }
     }
 
     private struct Probe: Decodable {
@@ -26,6 +38,8 @@ public struct SourceInfo: Equatable, Sendable {
             let codec_name: String?
             let width: Int?
             let height: Int?
+            let pix_fmt: String?
+            let color_transfer: String?
         }
         struct Format: Decodable { let duration: String? }
         let streams: [Stream]?
@@ -40,7 +54,8 @@ public struct SourceInfo: Equatable, Sendable {
         else { throw SourceInfoError(message: "Aucune piste vidéo dans ce fichier.") }
         let d = probe.format?.duration.flatMap(Double.init).flatMap { $0 > 0 ? $0 : nil }
         return SourceInfo(duration: d, width: w, height: h,
-                          videoCodec: v.codec_name ?? "?", fileSize: fileSize)
+                          videoCodec: v.codec_name ?? "?", fileSize: fileSize,
+                          pixelFormat: v.pix_fmt, colorTransfer: v.color_transfer)
     }
 
     /// `.original` puis les plafonds strictement sous le côté court de la source.
@@ -55,13 +70,13 @@ public struct SourceInfo: Equatable, Sendable {
         availableResolutions.contains(preferred) ? preferred : .original
     }
 
-    /// « 12:34 · 1920×1080 · H.264 · 2,1 Go »
-    public var summary: String {
+    /// « 12:34 · 1920×1080 · H.264 · 2,1 Go » (français), « … · 2.1 GB » (anglais)
+    public func summary(language: AppLanguage = .current) -> String {
         var parts: [String] = []
         if let duration { parts.append(Self.formatDuration(duration)) }
         parts.append("\(width)×\(height)")
         parts.append(Self.codecName(videoCodec))
-        parts.append(Self.formatBytes(fileSize))
+        parts.append(Self.formatBytes(fileSize, language: language))
         return parts.joined(separator: " · ")
     }
 
@@ -80,13 +95,14 @@ public struct SourceInfo: Equatable, Sendable {
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, r) : String(format: "%d:%02d", m, r)
     }
 
-    /// Unités de 1024, une décimale, virgule : « 2,1 Go », « 500 o ».
-    public static func formatBytes(_ bytes: Int64) -> String {
-        let units = ["o", "Ko", "Mo", "Go", "To"]
+    /// Unités de 1024, une décimale : « 2,1 Go », « 500 o » ; « 2.1 GB », « 500 B ».
+    public static func formatBytes(_ bytes: Int64, language: AppLanguage = .current) -> String {
+        let units = language == .fr ? ["o", "Ko", "Mo", "Go", "To"] : ["B", "KB", "MB", "GB", "TB"]
         var v = Double(bytes)
         var i = 0
         while v >= 1024 && i < units.count - 1 { v /= 1024; i += 1 }
-        if i == 0 { return "\(bytes) o" }
-        return String(format: "%.1f %@", v, units[i]).replacingOccurrences(of: ".", with: ",")
+        if i == 0 { return "\(bytes) \(units[0])" }
+        let s = String(format: "%.1f %@", v, units[i])
+        return language == .fr ? s.replacingOccurrences(of: ".", with: ",") : s
     }
 }

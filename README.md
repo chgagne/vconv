@@ -33,6 +33,9 @@ vconv -o sorties/ dossier/      # tout un dossier (sans récursion) vers sorties
 vconv -h                        # toutes les options
 ```
 
+Les sources entrelacées (DV, AVCHD, MPEG-2) sont désentrelacées ; les sources
+HDR (iPhone, HDR10) sont gardées en H.265 10 bits, même sans `-x`.
+
 En lot, une sortie qui existe déjà est sautée (`-f` pour écraser), un échec
 n'arrête pas les fichiers suivants, et un bilan s'affiche à la fin. Ctrl-C
 arrête tout et supprime le fichier en cours.
@@ -52,6 +55,9 @@ On ouvre une vidéo par « Ouvrir… », en la glissant dans la fenêtre ou sur
 l'icône du Dock, ou par « Ouvrir avec » dans le Finder. Une vidéo à la fois ;
 pour un lot, utiliser le script. `docs/verification-manuelle.md` liste les
 vérifications à faire à la main.
+
+L'interface est en anglais ou en français, selon la langue du système (anglais
+si aucune des deux n'est dans les préférences). Le script, lui, reste en français.
 
 ## Tests
 

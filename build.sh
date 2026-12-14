@@ -18,6 +18,8 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/VConv"
 cp app/Resources/Info.plist "$app/Contents/Info.plist"
 cp app/Resources/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+# Langues déclarées (en, fr) : macOS traduit alors aussi les menus standards.
+for l in app/Resources/*.lproj; do cp -R "$l" "$app/Contents/Resources/"; done
 cp vconv "$app/Contents/Resources/vconv"
 chmod +x "$app/Contents/Resources/vconv"
 codesign --force --sign - --deep "$app"

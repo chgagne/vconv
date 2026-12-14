@@ -6,6 +6,7 @@ import VConvCore
 @MainActor @Observable
 final class AppModel {
     static let shared = AppModel()
+    let tx = Texts()
 
     enum Phase {
         case empty
@@ -52,12 +53,12 @@ final class AppModel {
 
     func checkSetup() {
         if locator.find("ffmpeg") == nil || locator.find("ffprobe") == nil {
-            setupProblem = "ffmpeg est introuvable.\nInstaller ffmpeg : brew install ffmpeg"
+            setupProblem = tx.ffmpegMissing
         } else if let script = Self.scriptURL() {
             setupProblem = nil
             runner = ConversionRunner(script: script, locator: locator)
         } else {
-            setupProblem = "Le script vconv est absent de l'application."
+            setupProblem = tx.scriptMissing
         }
     }
 
@@ -66,7 +67,7 @@ final class AppModel {
         guard let first = urls.first else { return }
         open(first)
         if urls.count > 1 {
-            notice = "Un seul fichier à la fois : seul « \(first.lastPathComponent) » est retenu."
+            notice = tx.onlyOneFile(first.lastPathComponent)
         }
     }
 
@@ -76,7 +77,7 @@ final class AppModel {
         notice = nil
         var isDir: ObjCBool = false
         if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
-            notice = "Choisir un fichier vidéo, pas un dossier."
+            notice = tx.notAFolder
             return
         }
         Task {
@@ -87,13 +88,14 @@ final class AppModel {
             } catch {
                 lastSource = nil
                 phase = .empty
-                notice = "« \(url.lastPathComponent) » n'est pas une vidéo lisible."
+                notice = tx.unreadable(url.lastPathComponent)
             }
         }
     }
 
     func options(for info: SourceInfo) -> EncodeOptions {
-        EncodeOptions(hevc: hevc, hardware: hardware, maxResolution: info.effectiveResolution(maxResolution))
+        // Source HDR : le script impose H.265 10 bits ; on le demande explicitement.
+        EncodeOptions(hevc: hevc || info.isHDR, hardware: hardware, maxResolution: info.effectiveResolution(maxResolution))
     }
 
     /// Panneau d'enregistrement, puis lancement.
@@ -106,7 +108,7 @@ final class AppModel {
         // L'utilisateur a confirmé l'écrasement dans le panneau : -f.
         let args = options(for: info).arguments(source: source, destination: destination, overwrite: true)
         let activity = ProcessInfo.processInfo.beginActivity(
-            options: [.userInitiated, .idleSystemSleepDisabled], reason: "Compression vidéo")
+            options: [.userInitiated, .idleSystemSleepDisabled], reason: tx.activityReason)
         encodingTask = Task {
             var failMessage: String?
             var sizes: (Int64, Int64)?
@@ -128,12 +130,13 @@ final class AppModel {
             } catch let failure as ConversionFailure {
                 if cancelled {
                     phase = .ready(source, info)
-                    notice = "Compression annulée."
+                    notice = tx.cancelled
                 } else {
-                    phase = .failed(failMessage ?? "La compression a échoué.", details: failure.stderrTail)
+                    let details = [failMessage, failure.stderrTail].compactMap { $0 }.filter { !$0.isEmpty }
+                    phase = .failed(tx.failedMessage, details: details.joined(separator: "\n\n"))
                 }
             } catch {
-                phase = .failed("Impossible de lancer la compression.", details: error.localizedDescription)
+                phase = .failed(tx.launchFailed, details: error.localizedDescription)
             }
             ProcessInfo.processInfo.endActivity(activity)
             encodingTask = nil

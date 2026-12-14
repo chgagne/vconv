@@ -15,11 +15,22 @@
 - [ ] Finder, clic droit sur une vidéo, « Ouvrir avec » : VConv figure dans la liste
       (sans être devenue l'app par défaut) et charge le fichier.
 
+## Langue
+
+- [ ] Système en français : toute l'interface est en français (fenêtre, menus, dialogues).
+- [ ] Ajouter l'anglais en tête des langues préférées (Réglages Système > Général >
+      Langue et région), relancer VConv : tout est en anglais, y compris les tailles
+      (« 2.1 GB ») et la vitesse (« 3.2× »).
+- [ ] Remettre le français en tête.
+
 ## Options
 
 - [ ] Chaque case se coche ; les choix sont conservés après avoir quitté et relancé VConv.
 - [ ] Avec la petite vidéo, le menu « Résolution max » grise les valeurs égales ou
       supérieures à la sienne.
+- [ ] Ouvrir une vidéo HDR d'iPhone (ou `calib/web/iphone-like-4k-hevc-dv84-hlg.mp4`) :
+      la case H.265 est cochée et grisée, avec la mention « Vidéo HDR » ; le fichier
+      produit garde les couleurs HDR dans QuickTime.
 
 ## Compresser
 

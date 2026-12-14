@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import VConvCore
 
 @main
 struct VConvApp: App {
@@ -26,10 +27,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let model = AppModel.shared
         guard model.isEncoding else { return .terminateNow }
         let alert = NSAlert()
-        alert.messageText = "Une compression est en cours."
-        alert.informativeText = "Quitter l'annulera et supprimera le fichier inachevé."
-        alert.addButton(withTitle: "Continuer la compression")
-        alert.addButton(withTitle: "Quitter")
+        let tx = model.tx
+        alert.messageText = tx.quitTitle
+        alert.informativeText = tx.quitMessage
+        alert.addButton(withTitle: tx.keepCompressing)
+        alert.addButton(withTitle: tx.quit)
         guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
         Task {
             await model.cancelAndWait(timeout: 3)

@@ -48,20 +48,21 @@ private struct SetupProblemView: View {
         VStack(spacing: 16) {
             Image(systemName: "exclamationmark.triangle").font(.system(size: 40)).foregroundStyle(.orange)
             Text(message).multilineTextAlignment(.center).textSelection(.enabled)
-            Button("Vérifier de nouveau", action: retry)
+            Button(Texts().checkAgain, action: retry)
         }
     }
 }
 
 private struct EmptyStateView: View {
+    private let tx = Texts()
     let targeted: Bool
     let open: () -> Void
     var body: some View {
         VStack(spacing: 12) {
             Image(systemName: "arrow.down.circle").font(.system(size: 44, weight: .light))
-            Text("Glisser une vidéo ici").font(.title3)
-            Text("ou").foregroundStyle(.secondary)
-            Button("Ouvrir…", action: open).keyboardShortcut("o")
+            Text(tx.dropHere).font(.title3)
+            Text(tx.or).foregroundStyle(.secondary)
+            Button(tx.open, action: open).keyboardShortcut("o")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
@@ -80,15 +81,20 @@ private struct ReadyView: View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(url.lastPathComponent).font(.headline).lineLimit(1).truncationMode(.middle)
-                Text(info.summary).foregroundStyle(.secondary)
+                Text(info.summary()).foregroundStyle(.secondary)
             }
-            Toggle("H.265 (plus compact, moins compatible avec les vieux appareils)", isOn: $model.hevc)
-            Toggle("Encodage rapide (matériel, fichier plus gros)", isOn: $model.hardware)
-            Picker("Résolution max :", selection: Binding(
+            if info.isHDR {
+                Toggle(model.tx.hevcOption, isOn: .constant(true)).disabled(true)
+                Text(model.tx.hdrNote).font(.callout).foregroundStyle(.secondary)
+            } else {
+                Toggle(model.tx.hevcOption, isOn: $model.hevc)
+            }
+            Toggle(model.tx.hardwareOption, isOn: $model.hardware)
+            Picker(model.tx.maxResolution, selection: Binding(
                 get: { info.effectiveResolution(model.maxResolution) },
                 set: { model.maxResolution = $0 })) {
                 ForEach(MaxResolution.allCases, id: \.self) { r in
-                    Text(r.label).tag(r)
+                    Text(model.tx.resolution(r)).tag(r)
                         .selectionDisabled(!info.availableResolutions.contains(r))
                 }
             }
@@ -97,8 +103,8 @@ private struct ReadyView: View {
             Spacer()
             HStack {
                 Spacer()
-                Button("Autre fichier") { model.chooseFile() }
-                Button("Compresser…") { model.compress() }
+                Button(model.tx.otherFile) { model.chooseFile() }
+                Button(model.tx.compress) { model.compress() }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
             }
@@ -107,6 +113,7 @@ private struct ReadyView: View {
 }
 
 private struct EncodingView: View {
+    private let tx = Texts()
     let source: URL
     let destination: URL
     let permil: Int?
@@ -115,12 +122,12 @@ private struct EncodingView: View {
     let cancel: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("\(source.lastPathComponent) → \(destination.lastPathComponent)")
+            Text(verbatim: "\(source.lastPathComponent) → \(destination.lastPathComponent)")
                 .font(.headline).lineLimit(2).truncationMode(.middle)
             if let permil {
                 HStack {
                     ProgressView(value: Double(permil), total: 1000)
-                    Text("\(permil / 10) %").monospacedDigit().frame(width: 48, alignment: .trailing)
+                    Text(tx.percent(permil / 10)).monospacedDigit().frame(width: 48, alignment: .trailing)
                 }
             } else {
                 ProgressView().progressViewStyle(.linear)
@@ -129,7 +136,7 @@ private struct EncodingView: View {
             Spacer()
             HStack {
                 Spacer()
-                Button("Annuler", action: cancel).keyboardShortcut(.cancelAction)
+                Button(tx.cancel, action: cancel).keyboardShortcut(.cancelAction)
             }
         }
     }
@@ -137,12 +144,11 @@ private struct EncodingView: View {
     /// « 3,2× · reste 0:04:12 »
     private var statusLine: String {
         var parts: [String] = []
-        let s = speed.replacingOccurrences(of: "x", with: "×").replacingOccurrences(of: ".", with: ",")
-        if !s.isEmpty && s != "?" && s != "N/A" { parts.append(s) }
+        if !speed.isEmpty && speed != "?" && speed != "N/A" { parts.append(tx.speed(speed)) }
         if let eta {
-            parts.append(String(format: "reste %d:%02d:%02d", eta / 3600, eta % 3600 / 60, eta % 60))
+            parts.append(tx.timeLeft(eta))
         }
-        return parts.isEmpty ? "Démarrage…" : parts.joined(separator: " · ")
+        return parts.isEmpty ? tx.starting : parts.joined(separator: " · ")
     }
 }
 
@@ -159,8 +165,8 @@ private struct FinishedView: View {
             Spacer()
             HStack {
                 Spacer()
-                Button("Afficher dans le Finder") { model.revealInFinder() }
-                Button("Autre fichier") { model.chooseFile() }.keyboardShortcut(.defaultAction)
+                Button(model.tx.showInFinder) { model.revealInFinder() }
+                Button(model.tx.otherFile) { model.chooseFile() }.keyboardShortcut(.defaultAction)
             }
         }
     }
@@ -168,7 +174,7 @@ private struct FinishedView: View {
     /// « 2,1 Go → 412 Mo (20 %) »
     private var sizes: String {
         let pct = inputBytes > 0 ? Int((Double(outputBytes) / Double(inputBytes) * 100).rounded()) : 0
-        return "\(SourceInfo.formatBytes(inputBytes)) → \(SourceInfo.formatBytes(outputBytes)) (\(pct) %)"
+        return model.tx.sizes(inputBytes, outputBytes, percent: pct)
     }
 }
 
@@ -178,10 +184,10 @@ private struct FailedView: View {
     let details: String
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("La compression a échoué", systemImage: "xmark.octagon").font(.headline).foregroundStyle(.red)
+            Label(model.tx.failedTitle, systemImage: "xmark.octagon").font(.headline).foregroundStyle(.red)
             Text(message).textSelection(.enabled)
             if !details.isEmpty {
-                DisclosureGroup("Détails") {
+                DisclosureGroup(model.tx.details) {
                     ScrollView {
                         Text(details).font(.caption.monospaced()).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -192,7 +198,7 @@ private struct FailedView: View {
             Spacer()
             HStack {
                 Spacer()
-                Button("Autre fichier") { model.chooseFile() }.keyboardShortcut(.defaultAction)
+                Button(model.tx.otherFile) { model.chooseFile() }.keyboardShortcut(.defaultAction)
             }
         }
     }

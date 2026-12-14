@@ -40,7 +40,7 @@ public final class ConversionRunner: Sendable {
         let size = (try? FileManager.default.attributesOfItem(atPath: source.path)[.size] as? NSNumber)?.int64Value ?? 0
         let (status, out, _) = try await Self.capture(ffprobe, [
             "-v", "error",
-            "-show_entries", "format=duration:stream=codec_type,codec_name,width,height",
+            "-show_entries", "format=duration:stream=codec_type,codec_name,width,height,pix_fmt,color_transfer",
             "-of", "json", source.path,
         ], environment: locator.environment)
         guard status == 0 else {

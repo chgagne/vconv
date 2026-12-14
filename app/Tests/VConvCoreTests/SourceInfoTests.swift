@@ -34,14 +34,14 @@ private let json = """
 
 @Test func summaryFormat() throws {
     let info = try SourceInfo.fromFFprobeJSON(json, fileSize: 2_254_857_830)
-    #expect(info.summary == "12:34 · 1920×1080 · H.264 · 2,1 Go")
+    #expect(info.summary(language: .fr) == "12:34 · 1920×1080 · H.264 · 2,1 Go")
 }
 
 @Test func summaryCodecNamesAndUnknownDuration() {
     let hevc = SourceInfo(duration: 3723, width: 640, height: 360, videoCodec: "hevc", fileSize: 1536)
-    #expect(hevc.summary == "1:02:03 · 640×360 · H.265 · 1,5 Ko")
+    #expect(hevc.summary(language: .fr) == "1:02:03 · 640×360 · H.265 · 1,5 Ko")
     let other = SourceInfo(duration: nil, width: 640, height: 360, videoCodec: "mpeg2video", fileSize: 500)
-    #expect(other.summary == "640×360 · MPEG2VIDEO · 500 o")
+    #expect(other.summary(language: .fr) == "640×360 · MPEG2VIDEO · 500 o")
 }
 
 @Test func noVideoStreamThrows() {
@@ -64,4 +64,18 @@ private let json = """
     #expect(small.effectiveResolution(.p1080) == .original)
     #expect(big.effectiveResolution(.p720) == .p720)
     #expect(big.effectiveResolution(.p1080) == .original)
+}
+
+@Test func detectsHDR() throws {
+    func probe(_ trc: String, _ pix: String) -> Data {
+        """
+        { "streams": [ { "codec_name": "hevc", "codec_type": "video", "width": 3840, "height": 2160,
+          "pix_fmt": "\(pix)", "color_transfer": "\(trc)" } ], "format": { "duration": "30.0" } }
+        """.data(using: .utf8)!
+    }
+    #expect(try SourceInfo.fromFFprobeJSON(probe("arib-std-b67", "yuv420p10le"), fileSize: 1).isHDR)
+    #expect(try SourceInfo.fromFFprobeJSON(probe("smpte2084", "yuv420p10le"), fileSize: 1).isHDR)
+    #expect(try !SourceInfo.fromFFprobeJSON(probe("bt709", "yuv420p10le"), fileSize: 1).isHDR)
+    #expect(try !SourceInfo.fromFFprobeJSON(probe("smpte2084", "yuv420p"), fileSize: 1).isHDR)
+    #expect(try !SourceInfo.fromFFprobeJSON(json, fileSize: 1).isHDR)
 }
