@@ -63,6 +63,58 @@ test_missing_input() {
   assert_contains "$(cat err)" introuvable
 }
 
+# --- Sortie -o et lot (tâche 2) --------------------------------------------
+
+test_output_option() {
+  make_clip clip.mkv; mkdir x
+  "$VCONV" -p ultrafast -o x/y.mp4 clip.mkv >/dev/null 2>&1; assert_eq $? 0 code
+  assert_file x/y.mp4; assert_no_file clip_conv.mp4
+  "$VCONV" -p ultrafast -o x/z clip.mkv >/dev/null 2>&1; assert_eq $? 0 "code sans extension"
+  assert_file x/z.mp4
+}
+
+test_output_dir_batch() {
+  make_clip a.mkv; make_clip b.mov; mkdir out
+  "$VCONV" -p ultrafast -o out a.mkv b.mov >/dev/null 2>&1; assert_eq $? 0 code
+  assert_file out/a_conv.mp4; assert_file out/b_conv.mp4
+}
+
+test_folder_input() {
+  mkdir d; make_clip d/a.mov; make_clip d/b.MKV; echo x > d/notes.txt
+  echo garde > d/a_conv.mp4
+  "$VCONV" -p ultrafast d >out 2>&1; assert_eq $? 0 code
+  assert_file d/b_conv.mp4
+  assert_eq "$(cat d/a_conv.mp4)" garde "a sauté"
+  assert_no_file d/notes_conv.mp4; assert_no_file d/a_conv_conv.mp4
+  assert_contains "$(cat out)" "1 réussi"
+  assert_contains "$(cat out)" "1 sauté"
+}
+
+test_batch_continues_after_failure() {
+  make_clip good.mkv; echo "pas une vidéo" > bad.mp4
+  "$VCONV" -p ultrafast bad.mp4 good.mkv >out 2>&1; assert_ne $? 0 code
+  assert_file good_conv.mp4; assert_no_file bad_conv.mp4
+  assert_contains "$(cat out)" "1 échoué"
+}
+
+test_output_file_with_many_inputs_fails() {
+  make_clip a.mkv; make_clip b.mkv
+  "$VCONV" -p ultrafast -o x.mp4 a.mkv b.mkv >/dev/null 2>&1; assert_ne $? 0 code
+  assert_no_file x.mp4; assert_no_file a_conv.mp4
+}
+
+test_odd_names() {
+  make_clip "l'été - copie.mov"; make_clip ./-clip.mp4
+  "$VCONV" -p ultrafast -- "l'été - copie.mov" -clip.mp4 >/dev/null 2>&1; assert_eq $? 0 code
+  assert_file "l'été - copie_conv.mp4"; assert_file ./-clip_conv.mp4
+}
+
+test_output_equals_input() {
+  make_clip clip.mp4
+  "$VCONV" -p ultrafast -f -o clip.mp4 clip.mp4 >/dev/null 2>err; assert_ne $? 0 code
+  assert_contains "$(cat err)" "fichier d'entrée"
+}
+
 # --- Lanceur ----------------------------------------------------------------
 
 if [ $# -gt 0 ]; then tests=("$@")

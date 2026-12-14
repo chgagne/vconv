@@ -1,28 +1,33 @@
 #!/bin/bash
-# vconv : convertit une vidéo (mkv, avi, mov, wmv, flv, webm, mts, mpg, mp4, ...)
+# vconv : convertit des vidéos (mkv, avi, mov, wmv, flv, webm, mts, mpg, mp4, ...)
 # en MP4 compatible et compact, sans perte visible, avec barre de progression.
 #
-# Usage : vconv [options] entree [sortie]
-#   -x, --hevc     H.265/HEVC plutôt que H.264 (~30-40 % plus petit, un peu
-#                  moins compatible : OK Apple, Android récents, navigateurs modernes)
-#   -q, --crf N    qualité (plus bas = meilleur, plus gros). Défaut : 20 (H.264), 22 (H.265)
-#   -p, --preset P vitesse d'encodage x264/x265 (ultrafast ... veryslow). Défaut : slow
-#   -f, --force    écrase la sortie si elle existe
-#   -h, --help     affiche cette aide
+# Usage : vconv [options] entree...      (fichiers et/ou dossiers)
+#   -x, --hevc          H.265/HEVC plutôt que H.264 (~30-40 % plus petit, un peu
+#                       moins compatible : OK Apple, Android récents, navigateurs)
+#   -q, --crf N         qualité (plus bas = meilleur, plus gros). Défaut : 20 (H.264), 22 (H.265)
+#   -p, --preset P      vitesse x264/x265 (ultrafast ... veryslow). Défaut : slow
+#   -o, --output CHEMIN fichier de sortie (une seule entrée) ou dossier de sortie (lot)
+#   -f, --force         écrase la sortie si elle existe
+#   -h, --help          affiche cette aide
 # Sortie par défaut : <entree sans extension>_conv.mp4, dans le même dossier.
+# Un dossier est parcouru sans récursion (extensions vidéo courantes ; les
+# fichiers *_conv.mp4 sont ignorés). En lot, une sortie existante est sautée.
 
 set -u
 
-usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 die() { printf 'vconv : %s\n' "$*" >&2; exit 1; }
+warn() { printf 'vconv : %s\n' "$*" >&2; }
 
-codec=h264 crf='' preset=slow force=0
+codec=h264 crf='' preset=slow force=0 output=''
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -x|--hevc)   codec=hevc ;;
     -q|--crf)    [ $# -ge 2 ] || die "$1 demande une valeur"; crf=$2; shift ;;
     -p|--preset) [ $# -ge 2 ] || die "$1 demande une valeur"; preset=$2; shift ;;
+    -o|--output) [ $# -ge 2 ] || die "$1 demande une valeur"; output=$2; shift ;;
     -f|--force)  force=1 ;;
     -h|--help)   usage 0 ;;
     --)          shift; while [ $# -gt 0 ]; do args+=("$1"); shift; done; break ;;
@@ -31,62 +36,63 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-[ ${#args[@]} -ge 1 ] && [ ${#args[@]} -le 2 ] || usage 1
+[ ${#args[@]} -ge 1 ] || usage 1
 
 command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null \
   || die "ffmpeg/ffprobe introuvables (brew install ffmpeg)"
 
-in=${args[0]}
-[ -f "$in" ] || die "fichier introuvable : $in"
-if [ ${#args[@]} -eq 2 ]; then
-  out=${args[1]}
-  case "$out" in *.*) ;; *) out="$out.mp4" ;; esac
-else
-  out="${in%.*}_conv.mp4"
+# Un chemin relatif qui commence par « - » serait lu comme une option par ffmpeg.
+safe_path() { case "$1" in -*) printf './%s' "$1" ;; *) printf '%s' "$1" ;; esac; }
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+is_video() {
+  case "$(lower "$1")" in
+    *_conv.mp4) return 1 ;;
+    *.mp4|*.m4v|*.mov|*.mkv|*.avi|*.wmv|*.flv|*.webm|*.mts|*.m2ts|*.ts|*.mpg|*.mpeg|*.3gp) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+abspath() { (cd "$(dirname -- "$1")" 2>/dev/null && printf '%s/%s' "$(pwd)" "$(basename -- "$1")"); }
+
+# --- Liste des entrées ------------------------------------------------------
+inputs=() batch=0
+for a in "${args[@]}"; do
+  a=$(safe_path "$a")
+  if [ -d "$a" ]; then
+    batch=1
+    for f in "${a%/}"/*; do
+      [ -f "$f" ] && is_video "$(basename -- "$f")" && inputs+=("$f")
+    done
+  else
+    inputs+=("$a")
+  fi
+done
+n=${#inputs[@]}
+[ "$n" -gt 1 ] && batch=1
+[ "$n" -ge 1 ] || die "aucune vidéo trouvée dans : ${args[*]}"
+
+outdir=''
+if [ -n "$output" ]; then
+  output=$(safe_path "$output")
+  if [ "$batch" -eq 1 ]; then
+    [ -d "$output" ] || die "avec plusieurs entrées, -o doit être un dossier existant : $output"
+    outdir=${output%/}
+  elif [ -d "$output" ]; then
+    outdir=${output%/}
+  fi
 fi
-[ "$(cd "$(dirname "$in")" && pwd)/$(basename "$in")" != \
-  "$(cd "$(dirname "$out")" 2>/dev/null && pwd)/$(basename "$out")" ] \
-  || die "la sortie ne peut pas être le fichier d'entrée"
-[ -d "$(dirname "$out")" ] || die "dossier de sortie inexistant : $(dirname "$out")"
-if [ -e "$out" ] && [ $force -eq 0 ]; then
-  die "$out existe déjà (utiliser -f pour l'écraser)"
-fi
 
-# --- Analyse de la source -------------------------------------------------
-probe() { ffprobe -v error "$@" -of default=nw=1:nk=1 "$in" 2>/dev/null | head -1; }
-vcodec=$(probe -select_streams v:0 -show_entries stream=codec_name)
-[ -n "$vcodec" ] || die "aucune piste vidéo dans $in"
-acodec=$(probe -select_streams a:0 -show_entries stream=codec_name)
-pixfmt=$(probe -select_streams v:0 -show_entries stream=pix_fmt)
-dur=$(probe -show_entries format=duration)
-case "$dur" in ''|N/A) dur=$(probe -select_streams v:0 -show_entries stream=duration) ;; esac
-dur_us=$(awk -v d="${dur:-0}" 'BEGIN { if (d+0 > 0) printf "%d", d*1000000; else print 0 }')
+out_for() {  # out_for <entree>
+  local in=$1 base
+  if [ -n "$outdir" ]; then
+    base=$(basename -- "$in"); printf '%s/%s_conv.mp4' "$outdir" "${base%.*}"
+  elif [ -n "$output" ]; then
+    case "$(basename -- "$output")" in *.*) printf '%s' "$output" ;; *) printf '%s.mp4' "$output" ;; esac
+  else
+    printf '%s_conv.mp4' "${in%.*}"
+  fi
+}
 
-# --- Paramètres d'encodage ------------------------------------------------
-if [ $codec = hevc ]; then
-  : "${crf:=22}"
-  # garde le 10 bits (HDR, etc.) si la source l'est
-  case "$pixfmt" in *10le|*10be|*12le|*12be) pf=yuv420p10le ;; *) pf=yuv420p ;; esac
-  venc=(-c:v libx265 -preset "$preset" -crf "$crf" -pix_fmt "$pf" -tag:v hvc1
-        -x265-params log-level=error)
-else
-  : "${crf:=20}"
-  venc=(-c:v libx264 -preset "$preset" -crf "$crf" -pix_fmt yuv420p
-        -profile:v high -tag:v avc1)
-fi
-# Audio : copie si déjà AAC, sinon AAC 160 kb/s
-if [ "$acodec" = aac ]; then aenc=(-c:a copy); else aenc=(-c:a aac -b:a 160k); fi
-
-# --- Conversion -----------------------------------------------------------
-log=$(mktemp -t vconv)
-cleanup_partial() { rm -f "$out"; }
-trap 'printf "\n"; cleanup_partial; rm -f "$log"; echo "vconv : interrompu" >&2; exit 130' INT TERM
-
-printf '%s → %s\n' "$in" "$out"
-printf 'vidéo %s → %s (crf %s, %s), audio %s → %s\n' \
-  "$vcodec" "$([ $codec = hevc ] && echo H.265 || echo H.264)" "$crf" "$preset" \
-  "${acodec:-aucun}" "$([ -z "$acodec" ] && echo - || { [ "$acodec" = aac ] && echo copie || echo AAC; })"
-
+# --- Utilitaires d'affichage ------------------------------------------------
 bar() {  # bar <fraction 0..1000> <vitesse> <eta>
   local permil=$1 width=40 filled
   filled=$(( permil * width / 1000 ))
@@ -96,47 +102,127 @@ bar() {  # bar <fraction 0..1000> <vitesse> <eta>
     $(( permil / 10 )) $(( permil % 10 )) "$2" "$3"
 }
 fmt_t() { local s=$1; printf '%d:%02d:%02d' $((s/3600)) $((s%3600/60)) $((s%60)); }
-
-start=$(date +%s)
-ffmpeg -nostdin -hide_banner -loglevel error -y -i "$in" \
-  -map 0:v:0 -map '0:a?' -map_metadata 0 -sn -dn \
-  -vf 'scale=trunc(iw/2)*2:trunc(ih/2)*2' \
-  "${venc[@]}" "${aenc[@]}" -movflags +faststart \
-  -progress pipe:1 -nostats "$out" 2>"$log" |
-while IFS='=' read -r key val; do
-  case "$key" in
-    out_time_us) t=$val ;;
-    speed) sp=$val ;;
-    progress)
-      t=${t:-0}; case "$t" in N/A|-*) t=0 ;; esac
-      if [ "$dur_us" -gt 0 ]; then
-        permil=$(( t * 1000 / dur_us )); [ $permil -gt 1000 ] && permil=1000
-        el=$(( $(date +%s) - start ))
-        if [ $permil -gt 5 ]; then eta=$(fmt_t $(( el * (1000 - permil) / permil ))); else eta='?'; fi
-        [ "$val" = end ] && permil=1000 eta=$(fmt_t 0)
-        bar "$permil" "${sp:-?}" "$eta"
-      else
-        printf '\r%s encodé  %s ' "$(fmt_t $(( t / 1000000 )))" "${sp:-?}"
-      fi ;;
-  esac
-done
-status=${PIPESTATUS[0]}
-printf '\n'
-
-if [ "$status" -ne 0 ]; then
-  cleanup_partial
-  echo "vconv : échec de ffmpeg (code $status)" >&2
-  tail -20 "$log" >&2
-  rm -f "$log"; exit "$status"
-fi
-rm -f "$log"
-
-# --- Bilan ----------------------------------------------------------------
 sz() { stat -f %z "$1"; }
 hum() { awk -v b="$1" 'BEGIN { split("o Ko Mo Go To", u); i=1; while (b>=1024 && i<5) { b/=1024; i++ } printf "%.1f %s", b, u[i] }'; }
-si=$(sz "$in") so=$(sz "$out")
-printf 'Terminé en %s : %s → %s (%s %% de l'\''original)\n' \
-  "$(fmt_t $(( $(date +%s) - start )))" "$(hum "$si")" "$(hum "$so")" \
-  "$(awk -v a="$so" -v b="$si" 'BEGIN { printf "%.0f", 100*a/b }')"
-[ "$so" -ge "$si" ] && echo "Attention : la sortie n'est pas plus petite (source déjà bien compressée ?)." >&2
-exit 0
+plural() { [ "$1" -gt 1 ] && printf '%d %ss' "$1" "$2" || printf '%d %s' "$1" "$2"; }
+
+# --- Conversion d'un fichier -------------------------------------------------
+# convert_one <i> <n> <entree> <sortie> : 0 réussi, 2 sauté, 1 échec.
+# Met à jour last_in_bytes / last_out_bytes en cas de réussite.
+current_out='' log=''
+convert_one() {
+  local i=$1 n=$2 in=$3 out=$4
+  [ "$n" -gt 1 ] && printf '[%d/%d] %s → %s\n' "$i" "$n" "$in" "$out"
+  if [ ! -f "$in" ]; then warn "fichier introuvable : $in"; return 1; fi
+  if [ "$(abspath "$in")" = "$(abspath "$out")" ]; then
+    warn "la sortie ne peut pas être le fichier d'entrée : $in"; return 1
+  fi
+  if [ ! -d "$(dirname -- "$out")" ]; then
+    warn "dossier de sortie inexistant : $(dirname -- "$out")"; return 1
+  fi
+  if [ -e "$out" ] && [ "$force" -eq 0 ]; then
+    if [ "$batch" -eq 1 ]; then warn "sauté, la sortie existe déjà : $out"; return 2; fi
+    warn "$out existe déjà (utiliser -f pour l'écraser)"; return 1
+  fi
+
+  local p vcodec acodec pixfmt dur dur_us q venc aenc pf
+  p() { ffprobe -v error "$@" -of default=nw=1:nk=1 "$in" 2>/dev/null | head -1; }
+  vcodec=$(p -select_streams v:0 -show_entries stream=codec_name)
+  [ -n "$vcodec" ] || { warn "aucune piste vidéo dans $in"; return 1; }
+  acodec=$(p -select_streams a:0 -show_entries stream=codec_name)
+  pixfmt=$(p -select_streams v:0 -show_entries stream=pix_fmt)
+  dur=$(p -show_entries format=duration)
+  case "$dur" in ''|N/A) dur=$(p -select_streams v:0 -show_entries stream=duration) ;; esac
+  dur_us=$(awk -v d="${dur:-0}" 'BEGIN { if (d+0 > 0) printf "%d", d*1000000; else print 0 }')
+
+  if [ "$codec" = hevc ]; then
+    q=${crf:-22}
+    case "$pixfmt" in *10le|*10be|*12le|*12be) pf=yuv420p10le ;; *) pf=yuv420p ;; esac
+    venc=(-c:v libx265 -preset "$preset" -crf "$q" -pix_fmt "$pf" -tag:v hvc1
+          -x265-params log-level=error)
+  else
+    q=${crf:-20}
+    venc=(-c:v libx264 -preset "$preset" -crf "$q" -pix_fmt yuv420p
+          -profile:v high -tag:v avc1)
+  fi
+  if [ "$acodec" = aac ]; then aenc=(-c:a copy); else aenc=(-c:a aac -b:a 160k); fi
+
+  [ "$n" -gt 1 ] || printf '%s → %s\n' "$in" "$out"
+  printf 'vidéo %s → %s (crf %s, %s), audio %s → %s\n' \
+    "$vcodec" "$([ "$codec" = hevc ] && echo H.265 || echo H.264)" "$q" "$preset" \
+    "${acodec:-aucun}" "$([ -z "$acodec" ] && echo - || { [ "$acodec" = aac ] && echo copie || echo AAC; })"
+
+  local start status
+  start=$(date +%s)
+  current_out=$out
+  ffmpeg -nostdin -hide_banner -loglevel error -y -i "$in" \
+    -map 0:v:0 -map '0:a?' -map_metadata 0 -sn -dn \
+    -vf 'scale=trunc(iw/2)*2:trunc(ih/2)*2' \
+    "${venc[@]}" "${aenc[@]}" -movflags +faststart \
+    -progress pipe:1 -nostats "$out" 2>"$log" |
+  while IFS='=' read -r key val; do
+    case "$key" in
+      out_time_us) t=$val ;;
+      speed) sp=$val ;;
+      progress)
+        t=${t:-0}; case "$t" in N/A|-*) t=0 ;; esac
+        if [ "$dur_us" -gt 0 ]; then
+          permil=$(( t * 1000 / dur_us )); [ $permil -gt 1000 ] && permil=1000
+          el=$(( $(date +%s) - start ))
+          if [ $permil -gt 5 ]; then eta=$(fmt_t $(( el * (1000 - permil) / permil ))); else eta='?'; fi
+          [ "$val" = end ] && permil=1000 eta=$(fmt_t 0)
+          bar "$permil" "${sp:-?}" "$eta"
+        else
+          printf '\r%s encodé  %s ' "$(fmt_t $(( t / 1000000 )))" "${sp:-?}"
+        fi ;;
+    esac
+  done
+  status=${PIPESTATUS[0]}
+  printf '\n'
+  current_out=''
+
+  if [ "$status" -ne 0 ]; then
+    rm -f "$out"
+    warn "échec de ffmpeg (code $status) sur $in"
+    tail -20 "$log" >&2
+    return 1
+  fi
+
+  last_in_bytes=$(sz "$in") last_out_bytes=$(sz "$out")
+  printf 'Terminé en %s : %s → %s (%s %% de l'\''original)\n' \
+    "$(fmt_t $(( $(date +%s) - start )))" "$(hum "$last_in_bytes")" "$(hum "$last_out_bytes")" \
+    "$(awk -v a="$last_out_bytes" -v b="$last_in_bytes" 'BEGIN { printf "%.0f", 100*a/b }')"
+  [ "$last_out_bytes" -ge "$last_in_bytes" ] \
+    && warn "attention : la sortie n'est pas plus petite (source déjà bien compressée ?)."
+  return 0
+}
+
+# --- Boucle principale -------------------------------------------------------
+log=$(mktemp -t vconv)
+on_signal() {
+  printf '\n'
+  [ -n "$current_out" ] && rm -f "$current_out"
+  rm -f "$log"
+  warn "interrompu"
+  exit 130
+}
+trap on_signal INT TERM
+
+ok=0 skipped=0 failed=0 tot_in=0 tot_out=0 i=0
+for in in "${inputs[@]}"; do
+  i=$((i + 1))
+  convert_one "$i" "$n" "$in" "$(out_for "$in")"
+  case $? in
+    0) ok=$((ok + 1)); tot_in=$((tot_in + last_in_bytes)); tot_out=$((tot_out + last_out_bytes)) ;;
+    2) skipped=$((skipped + 1)) ;;
+    *) failed=$((failed + 1)) ;;
+  esac
+done
+rm -f "$log"
+
+if [ "$n" -gt 1 ]; then
+  printf 'Bilan : %s, %s, %s — %s → %s\n' \
+    "$(plural $ok réussi)" "$(plural $skipped sauté)" "$(plural $failed échoué)" \
+    "$(hum $tot_in)" "$(hum $tot_out)"
+fi
+[ "$failed" -eq 0 ]
