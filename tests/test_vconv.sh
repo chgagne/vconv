@@ -269,6 +269,73 @@ test_mixed_audio_tracks() {
   assert_eq "$(probe mixed_conv.mp4 stream=codec_name a:1)" aac "piste 2"
 }
 
+# --- Entrelacé, HDR, Ogg (essais sur vraies vidéos) -------------------------
+
+# Nombre d'images jugées entrelacées par idet (détection sur plusieurs images).
+interlaced_frames() {
+  ffmpeg -nostdin -hide_banner -i "$1" -vf idet -an -f null - 2>&1 \
+    | awk '/Multi frame detection/ { for (i = 1; i <= NF; i++) { if ($i == "TFF:") t = $(i+1); if ($i == "BFF:") b = $(i+1) } } END { print t + b }'
+}
+
+test_deinterlace() {
+  # Vrai contenu entrelacé : deux instants par image (champs tissés), marqué TFF.
+  ffmpeg -nostdin -v error -f lavfi -i "testsrc2=size=720x576:rate=50:duration=2" \
+    -vf "tinterlace=interleave_top,setfield=tff" -flags +ildct+ilme \
+    -c:v libx264 -x264-params interlaced=1:tff=1 -preset ultrafast -crf 10 clip.mkv
+  case "$(probe clip.mkv stream=field_order)" in tt|bb|tb|bt) ;; *) _fail "source non marquée entrelacée" ;; esac
+  local before; before=$(interlaced_frames clip.mkv)
+  [ "${before:-0}" -gt 20 ] || _fail "idet ne voit pas la source comme entrelacée ($before)"
+  "$VCONV" -p ultrafast clip.mkv >out 2>&1; assert_eq $? 0 code
+  assert_contains "$(cat out)" "désentrelacé"
+  local after; after=$(interlaced_frames clip_conv.mp4)
+  [ "${after:-99}" -lt 5 ] || _fail "sortie encore entrelacée ($after images)"
+}
+
+test_progressive_not_deinterlaced() {
+  make_clip clip.mkv
+  "$VCONV" -p ultrafast clip.mkv >out 2>&1; assert_eq $? 0 code
+  case "$(cat out)" in *désentrelacé*) _fail "désentrelacement inutile" ;; esac
+}
+
+make_hdr_clip() {  # make_hdr_clip <fichier> : 10 bits, PQ, BT.2020
+  ffmpeg -nostdin -v error -f lavfi -i "testsrc2=size=640x360:rate=25:duration=2" \
+    -vf "format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc" \
+    -c:v libx265 -x265-params log-level=error -preset ultrafast "$1"
+  [ "$(probe "$1" stream=color_transfer)" = smpte2084 ] || _fail "clip HDR sans étiquette PQ"
+}
+
+test_hdr_keeps_hevc_10bit() {
+  make_hdr_clip clip.mkv
+  "$VCONV" -p ultrafast clip.mkv >/dev/null 2>err; assert_eq $? 0 code
+  assert_contains "$(cat err)" HDR
+  assert_eq "$(probe clip_conv.mp4 stream=codec_name)" hevc codec
+  assert_eq "$(probe clip_conv.mp4 stream=pix_fmt)" yuv420p10le pix_fmt
+  assert_eq "$(probe clip_conv.mp4 stream=color_transfer)" smpte2084 transfert
+  assert_eq "$(probe clip_conv.mp4 stream=codec_tag_string)" hvc1 tag
+}
+
+test_hdr_hw_keeps_hevc_10bit() {
+  make_hdr_clip clip.mkv
+  "$VCONV" -H clip.mkv >/dev/null 2>&1; assert_eq $? 0 code
+  assert_eq "$(probe clip_conv.mp4 stream=codec_name)" hevc codec
+  assert_eq "$(probe clip_conv.mp4 stream=profile)" "Main 10" profil
+  assert_eq "$(probe clip_conv.mp4 stream=color_transfer)" smpte2084 transfert
+}
+
+test_sdr_tenbit_stays_h264() {
+  make_clip clip.mkv --tenbit
+  "$VCONV" -p ultrafast clip.mkv >/dev/null 2>&1; assert_eq $? 0 code
+  assert_eq "$(probe clip_conv.mp4 stream=codec_name)" h264 "codec (10 bits SDR)"
+}
+
+test_folder_takes_ogg() {
+  mkdir d
+  ffmpeg -nostdin -v error -f lavfi -i "testsrc2=size=320x240:rate=25:duration=1" -c:v libvpx d/a.ogv
+  ffmpeg -nostdin -v error -f lavfi -i "testsrc2=size=320x240:rate=25:duration=1" -c:v libvpx d/b.ogg
+  "$VCONV" -p ultrafast d >/dev/null 2>&1; assert_eq $? 0 code
+  assert_file d/a_conv.mp4; assert_file d/b_conv.mp4
+}
+
 # --- Lanceur ----------------------------------------------------------------
 
 if [ $# -gt 0 ]; then tests=("$@")

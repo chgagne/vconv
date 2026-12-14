@@ -72,7 +72,7 @@ lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 is_video() {
   case "$(lower "$1")" in
     *_conv.mp4) return 1 ;;
-    *.mp4|*.m4v|*.mov|*.mkv|*.avi|*.wmv|*.flv|*.webm|*.mts|*.m2ts|*.ts|*.mpg|*.mpeg|*.3gp) return 0 ;;
+    *.mp4|*.m4v|*.mov|*.mkv|*.avi|*.wmv|*.flv|*.webm|*.mts|*.m2ts|*.ts|*.mpg|*.mpeg|*.3gp|*.ogv|*.ogg) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -170,13 +170,21 @@ convert_one() {
   local w h vf size_note=''
   w=$(p -select_streams v:0 -show_entries stream=width)
   h=$(p -select_streams v:0 -show_entries stream=height)
-  vf='scale=trunc(iw/2)*2:trunc(ih/2)*2'
+  local field trc prim cspace deint='' hdr=0 vcodec_out=$codec
+  field=$(p -select_streams v:0 -show_entries stream=field_order)
+  trc=$(p -select_streams v:0 -show_entries stream=color_transfer)
+  prim=$(p -select_streams v:0 -show_entries stream=color_primaries)
+  cspace=$(p -select_streams v:0 -show_entries stream=color_space)
+  # Source entrelacée (DV, AVCHD, MPEG-2) : désentrelacer, sinon la sortie,
+  # marquée progressive, garde des peignes visibles sur les mouvements.
+  case "$field" in tt|bb|tb|bt) deint='bwdif=mode=send_frame,' ;; esac
+  vf="${deint}scale=trunc(iw/2)*2:trunc(ih/2)*2"
   if [ "$maxres" -gt 0 ] && [ -n "$w" ] && [ -n "$h" ]; then
     if [ "$w" -ge "$h" ] && [ "$h" -gt "$maxres" ]; then
-      vf="scale=-2:$maxres:flags=lanczos"
+      vf="${deint}scale=-2:$maxres:flags=lanczos"
       size_note=" $(( (w * maxres / h + 1) / 2 * 2 ))x$maxres"
     elif [ "$w" -lt "$h" ] && [ "$w" -gt "$maxres" ]; then
-      vf="scale=$maxres:-2:flags=lanczos"
+      vf="${deint}scale=$maxres:-2:flags=lanczos"
       size_note=" ${maxres}x$(( (h * maxres / w + 1) / 2 * 2 ))"
     fi
   fi
@@ -186,7 +194,20 @@ convert_one() {
 
   local tenbit=0 mode
   case "$pixfmt" in *10le|*10be|*12le|*12be) tenbit=1 ;; esac
-  if [ "$hw" -eq 1 ] && [ "$codec" = hevc ]; then
+  # Source HDR (PQ ou HLG, 10 bits) : H.264 8 bits la dégraderait (aplats,
+  # étiquettes HDR sur une image 8 bits). On garde le HDR en H.265 10 bits.
+  case "$trc" in smpte2084|arib-std-b67) [ "$tenbit" -eq 1 ] && hdr=1 ;; esac
+  if [ "$hdr" -eq 1 ] && [ "$vcodec_out" = h264 ]; then
+    vcodec_out=hevc
+    warn "source HDR : encodée en H.265 10 bits pour conserver le HDR."
+  fi
+  local color=()
+  if [ "$hdr" -eq 1 ]; then
+    color=(-color_trc "$trc")
+    case "$prim" in ''|unknown) ;; *) color+=(-color_primaries "$prim") ;; esac
+    case "$cspace" in ''|unknown) ;; *) color+=(-colorspace "$cspace") ;; esac
+  fi
+  if [ "$hw" -eq 1 ] && [ "$vcodec_out" = hevc ]; then
     q=${crf:-$HW_Q_HEVC}; mode="matériel, q $q"
     if [ "$tenbit" -eq 1 ]; then
       venc=(-c:v hevc_videotoolbox -q:v "$q" -profile:v main10 -pix_fmt p010le -tag:v hvc1)
@@ -196,7 +217,7 @@ convert_one() {
   elif [ "$hw" -eq 1 ]; then
     q=${crf:-$HW_Q_H264}; mode="matériel, q $q"
     venc=(-c:v h264_videotoolbox -q:v "$q" -profile:v high -pix_fmt yuv420p -tag:v avc1)
-  elif [ "$codec" = hevc ]; then
+  elif [ "$vcodec_out" = hevc ]; then
     q=${crf:-22}; mode="crf $q, $preset"
     if [ "$tenbit" -eq 1 ]; then pf=yuv420p10le; else pf=yuv420p; fi
     venc=(-c:v libx265 -preset "$preset" -crf "$q" -pix_fmt "$pf" -tag:v hvc1
@@ -218,7 +239,7 @@ convert_one() {
 
   [ "$n" -gt 1 ] || say '%s → %s\n' "$in" "$out"
   say 'vidéo %s %sx%s → %s%s (%s), audio %s → %s\n' \
-    "$vcodec" "$w" "$h" "$([ "$codec" = hevc ] && echo H.265 || echo H.264)" "$size_note" "$mode" \
+    "$vcodec" "$w" "$h" "$([ "$vcodec_out" = hevc ] && echo H.265 || echo H.264)" "$size_note" "$mode${deint:+, désentrelacé}$([ "$hdr" -eq 1 ] && echo ", HDR")" \
     "${acodec:-aucun}" "$([ -z "$acodec" ] && echo - || { [ "$acodec" = aac ] && echo copie || echo AAC; })"
   emit START "$i" "$(one_line "$in")" "$(one_line "$out")" \
     "$(awk -v d="$dur_us" 'BEGIN { if (d > 0) printf "%.3f", d/1000000; else print -1 }')"
@@ -232,7 +253,7 @@ convert_one() {
   ffmpeg -nostdin -hide_banner -loglevel error -y -i "$in" \
     -map 0:v:0 -map '0:a?' -map_metadata 0 -sn -dn \
     -vf "$vf" \
-    "${venc[@]}" ${aenc[@]+"${aenc[@]}"} -movflags +faststart \
+    "${venc[@]}" ${color[@]+"${color[@]}"} ${aenc[@]+"${aenc[@]}"} -movflags +faststart \
     -progress "$prog" -nostats "$out" 2>"$log" &
   ffpid=$!
   while kill -0 "$ffpid" 2>/dev/null; do
