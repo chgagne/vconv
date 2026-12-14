@@ -57,3 +57,11 @@ private let json = """
     """.data(using: .utf8)!
     #expect(try SourceInfo.fromFFprobeJSON(raw, fileSize: 1).duration == nil)
 }
+
+@Test func effectiveResolutionKeepsPreference() {
+    let small = SourceInfo(duration: 1, width: 640, height: 360, videoCodec: "h264", fileSize: 1)
+    let big = SourceInfo(duration: 1, width: 1920, height: 1080, videoCodec: "h264", fileSize: 1)
+    #expect(small.effectiveResolution(.p1080) == .original)
+    #expect(big.effectiveResolution(.p720) == .p720)
+    #expect(big.effectiveResolution(.p1080) == .original)
+}

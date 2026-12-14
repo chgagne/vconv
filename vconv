@@ -206,7 +206,15 @@ convert_one() {
     venc=(-c:v libx264 -preset "$preset" -crf "$q" -pix_fmt yuv420p
           -profile:v high -tag:v avc1)
   fi
-  if [ "$acodec" = aac ]; then aenc=(-c:a copy); else aenc=(-c:a aac -b:a 160k); fi
+  # Audio, piste par piste : copie si déjà AAC, sinon AAC 160 kb/s.
+  aenc=()
+  local ai=0 ac
+  for ac in $(ffprobe -v error -select_streams a -show_entries stream=codec_name \
+                -of default=nw=1:nk=1 "$in" 2>/dev/null); do
+    if [ "$ac" = aac ]; then aenc+=("-c:a:$ai" copy)
+    else aenc+=("-c:a:$ai" aac "-b:a:$ai" 160k); fi
+    ai=$((ai + 1))
+  done
 
   [ "$n" -gt 1 ] || say '%s → %s\n' "$in" "$out"
   say 'vidéo %s %sx%s → %s%s (%s), audio %s → %s\n' \
@@ -224,7 +232,7 @@ convert_one() {
   ffmpeg -nostdin -hide_banner -loglevel error -y -i "$in" \
     -map 0:v:0 -map '0:a?' -map_metadata 0 -sn -dn \
     -vf "$vf" \
-    "${venc[@]}" "${aenc[@]}" -movflags +faststart \
+    "${venc[@]}" ${aenc[@]+"${aenc[@]}"} -movflags +faststart \
     -progress "$prog" -nostats "$out" 2>"$log" &
   ffpid=$!
   while kill -0 "$ffpid" 2>/dev/null; do
@@ -287,7 +295,8 @@ report_progress() {
 log=$(mktemp -t vconv) prog=$(mktemp -t vconvp)
 on_signal() {  # on_signal <code de sortie>
   trap '' INT TERM
-  if [ -n "$ffpid" ]; then kill -TERM "$ffpid" 2>/dev/null; wait "$ffpid" 2>/dev/null; fi
+  # KILL : inutile de laisser ffmpeg vider son tampon et finaliser un fichier supprimé.
+  if [ -n "$ffpid" ]; then kill -KILL "$ffpid" 2>/dev/null; wait "$ffpid" 2>/dev/null; fi
   [ -n "$current_out" ] && rm -f "$current_out"
   rm -f "$log" "$prog"
   say '\n'

@@ -82,7 +82,6 @@ final class AppModel {
         Task {
             do {
                 let info = try await runner.probe(url)
-                if !info.availableResolutions.contains(maxResolution) { maxResolution = .original }
                 lastSource = (url, info)
                 phase = .ready(url, info)
             } catch {
@@ -93,7 +92,9 @@ final class AppModel {
         }
     }
 
-    var options: EncodeOptions { EncodeOptions(hevc: hevc, hardware: hardware, maxResolution: maxResolution) }
+    func options(for info: SourceInfo) -> EncodeOptions {
+        EncodeOptions(hevc: hevc, hardware: hardware, maxResolution: info.effectiveResolution(maxResolution))
+    }
 
     /// Panneau d'enregistrement, puis lancement.
     func compress() {
@@ -103,7 +104,7 @@ final class AppModel {
         cancelled = false
         phase = .encoding(source, destination, permil: nil, speed: "", eta: nil)
         // L'utilisateur a confirmé l'écrasement dans le panneau : -f.
-        let args = options.arguments(source: source, destination: destination, overwrite: true)
+        let args = options(for: info).arguments(source: source, destination: destination, overwrite: true)
         let activity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .idleSystemSleepDisabled], reason: "Compression vidéo")
         encodingTask = Task {

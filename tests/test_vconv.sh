@@ -241,6 +241,34 @@ test_sigterm_cleanup() {
   return 0
 }
 
+# --- Corrections de la relecture finale -------------------------------------
+
+test_sigterm_hevc_fast() {
+  make_clip clip.mkv --size 3840x2160 --secs 10
+  "$VCONV" --machine -x "$PWD/clip.mkv" >out 2>/dev/null &
+  local pid=$! k=0
+  while ! grep -q '^PROG' out && [ $k -lt 300 ]; do sleep 0.1; k=$((k + 1)); done
+  sleep 2
+  kill -TERM $pid
+  k=0
+  while kill -0 $pid 2>/dev/null && [ $k -lt 20 ]; do sleep 0.1; k=$((k + 1)); done
+  kill -0 $pid 2>/dev/null && { _fail "toujours vivant 2 s après SIGTERM"; wait $pid; }
+  wait $pid 2>/dev/null
+  sleep 0.2
+  assert_no_file clip_conv.mp4
+  return 0
+}
+
+test_mixed_audio_tracks() {
+  make_clip base.mkv
+  ffmpeg -nostdin -v error -i base.mkv -f lavfi -i "sine=frequency=880:duration=2" \
+    -map 0:v -map 0:a -map 1:a -c:v copy -c:a:0 copy -c:a:1 pcm_s16le mixed.mov
+  assert_eq "$(probe mixed.mov stream=codec_name a:1)" pcm_s16le "piste 2 source"
+  "$VCONV" -p ultrafast mixed.mov >/dev/null 2>&1; assert_eq $? 0 code
+  assert_eq "$(probe mixed_conv.mp4 stream=codec_name a:0)" aac "piste 1"
+  assert_eq "$(probe mixed_conv.mp4 stream=codec_name a:1)" aac "piste 2"
+}
+
 # --- Lanceur ----------------------------------------------------------------
 
 if [ $# -gt 0 ]; then tests=("$@")

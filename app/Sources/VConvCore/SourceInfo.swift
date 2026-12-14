@@ -49,6 +49,12 @@ public struct SourceInfo: Equatable, Sendable {
         return [.original] + MaxResolution.allCases.filter { $0 != .original && $0.rawValue < short }
     }
 
+    /// Le plafond réellement appliqué : la préférence si elle réduit cette source,
+    /// sinon `.original` (la préférence mémorisée, elle, ne change pas).
+    public func effectiveResolution(_ preferred: MaxResolution) -> MaxResolution {
+        availableResolutions.contains(preferred) ? preferred : .original
+    }
+
     /// « 12:34 · 1920×1080 · H.264 · 2,1 Go »
     public var summary: String {
         var parts: [String] = []

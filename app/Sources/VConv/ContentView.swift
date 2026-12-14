@@ -84,7 +84,9 @@ private struct ReadyView: View {
             }
             Toggle("H.265 (plus compact, moins compatible avec les vieux appareils)", isOn: $model.hevc)
             Toggle("Encodage rapide (matériel, fichier plus gros)", isOn: $model.hardware)
-            Picker("Résolution max :", selection: $model.maxResolution) {
+            Picker("Résolution max :", selection: Binding(
+                get: { info.effectiveResolution(model.maxResolution) },
+                set: { model.maxResolution = $0 })) {
                 ForEach(MaxResolution.allCases, id: \.self) { r in
                     Text(r.label).tag(r)
                         .selectionDisabled(!info.availableResolutions.contains(r))
