@@ -5,8 +5,13 @@
 # Usage : vconv [options] entree...      (fichiers et/ou dossiers)
 #   -x, --hevc          H.265/HEVC plutôt que H.264 (~30-40 % plus petit, un peu
 #                       moins compatible : OK Apple, Android récents, navigateurs)
-#   -q, --crf N         qualité (plus bas = meilleur, plus gros). Défaut : 20 (H.264), 22 (H.265)
-#   -p, --preset P      vitesse x264/x265 (ultrafast ... veryslow). Défaut : slow
+#   -H, --hw            encodeur matériel Apple (VideoToolbox) : bien plus rapide,
+#                       fichiers plus gros à qualité égale
+#   -q, --crf N         qualité. Logiciel : CRF, plus bas = meilleur (défaut 20 H.264,
+#                       22 H.265). Matériel : q:v 1-100, plus haut = meilleur
+#                       (défaut 65 H.264, 60 H.265)
+#   -p, --preset P      vitesse x264/x265 (ultrafast ... veryslow), logiciel
+#                       seulement. Défaut : slow
 #   -r, --max-res N     plafonne la résolution (côté court) : 2160, 1440, 1080, 720, 480
 #                       (jamais d'agrandissement)
 #   -o, --output CHEMIN fichier de sortie (une seule entrée) ou dossier de sortie (lot)
@@ -18,17 +23,22 @@
 
 set -u
 
-usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+# Qualité par défaut de l'encodeur matériel (q:v, 1-100).
+HW_Q_H264=65
+HW_Q_HEVC=60
+
+usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 die() { printf 'vconv : %s\n' "$*" >&2; exit 1; }
 warn() { printf 'vconv : %s\n' "$*" >&2; }
 
-codec=h264 crf='' preset=slow force=0 output='' maxres=0
+codec=h264 crf='' preset=slow force=0 output='' maxres=0 hw=0 preset_set=0
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -x|--hevc)   codec=hevc ;;
+    -H|--hw)     hw=1 ;;
     -q|--crf)    [ $# -ge 2 ] || die "$1 demande une valeur"; crf=$2; shift ;;
-    -p|--preset) [ $# -ge 2 ] || die "$1 demande une valeur"; preset=$2; shift ;;
+    -p|--preset) [ $# -ge 2 ] || die "$1 demande une valeur"; preset=$2; preset_set=1; shift ;;
     -r|--max-res) [ $# -ge 2 ] || die "$1 demande une valeur"
                  case "$2" in 2160|1440|1080|720|480) maxres=$2 ;;
                    *) die "résolution invalide : $2 (2160, 1440, 1080, 720 ou 480)" ;; esac
@@ -43,6 +53,13 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ ${#args[@]} -ge 1 ] || usage 1
+if [ "$hw" -eq 1 ]; then
+  if [ -n "$crf" ]; then
+    case "$crf" in ''|*[!0-9]*) die "qualité matérielle invalide : $crf (1 à 100)" ;; esac
+    [ "$crf" -ge 1 ] && [ "$crf" -le 100 ] || die "qualité matérielle invalide : $crf (1 à 100)"
+  fi
+  [ "$preset_set" -eq 1 ] && warn "le preset est ignoré avec l'encodage matériel (-H)"
+fi
 
 command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null \
   || die "ffmpeg/ffprobe introuvables (brew install ffmpeg)"
@@ -154,21 +171,33 @@ convert_one() {
   case "$dur" in ''|N/A) dur=$(p -select_streams v:0 -show_entries stream=duration) ;; esac
   dur_us=$(awk -v d="${dur:-0}" 'BEGIN { if (d+0 > 0) printf "%d", d*1000000; else print 0 }')
 
-  if [ "$codec" = hevc ]; then
-    q=${crf:-22}
-    case "$pixfmt" in *10le|*10be|*12le|*12be) pf=yuv420p10le ;; *) pf=yuv420p ;; esac
+  local tenbit=0 mode
+  case "$pixfmt" in *10le|*10be|*12le|*12be) tenbit=1 ;; esac
+  if [ "$hw" -eq 1 ] && [ "$codec" = hevc ]; then
+    q=${crf:-$HW_Q_HEVC}; mode="matériel, q $q"
+    if [ "$tenbit" -eq 1 ]; then
+      venc=(-c:v hevc_videotoolbox -q:v "$q" -profile:v main10 -pix_fmt p010le -tag:v hvc1)
+    else
+      venc=(-c:v hevc_videotoolbox -q:v "$q" -profile:v main -pix_fmt yuv420p -tag:v hvc1)
+    fi
+  elif [ "$hw" -eq 1 ]; then
+    q=${crf:-$HW_Q_H264}; mode="matériel, q $q"
+    venc=(-c:v h264_videotoolbox -q:v "$q" -profile:v high -pix_fmt yuv420p -tag:v avc1)
+  elif [ "$codec" = hevc ]; then
+    q=${crf:-22}; mode="crf $q, $preset"
+    if [ "$tenbit" -eq 1 ]; then pf=yuv420p10le; else pf=yuv420p; fi
     venc=(-c:v libx265 -preset "$preset" -crf "$q" -pix_fmt "$pf" -tag:v hvc1
           -x265-params log-level=error)
   else
-    q=${crf:-20}
+    q=${crf:-20}; mode="crf $q, $preset"
     venc=(-c:v libx264 -preset "$preset" -crf "$q" -pix_fmt yuv420p
           -profile:v high -tag:v avc1)
   fi
   if [ "$acodec" = aac ]; then aenc=(-c:a copy); else aenc=(-c:a aac -b:a 160k); fi
 
   [ "$n" -gt 1 ] || printf '%s → %s\n' "$in" "$out"
-  printf 'vidéo %s %sx%s → %s%s (crf %s, %s), audio %s → %s\n' \
-    "$vcodec" "$w" "$h" "$([ "$codec" = hevc ] && echo H.265 || echo H.264)" "$size_note" "$q" "$preset" \
+  printf 'vidéo %s %sx%s → %s%s (%s), audio %s → %s\n' \
+    "$vcodec" "$w" "$h" "$([ "$codec" = hevc ] && echo H.265 || echo H.264)" "$size_note" "$mode" \
     "${acodec:-aucun}" "$([ -z "$acodec" ] && echo - || { [ "$acodec" = aac ] && echo copie || echo AAC; })"
 
   local start status

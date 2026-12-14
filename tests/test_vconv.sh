@@ -145,6 +145,43 @@ test_maxres_invalid() {
   assert_no_file clip_conv.mp4
 }
 
+# --- Encodage matériel (tâche 4) --------------------------------------------
+
+test_hw_h264() {
+  make_clip clip.mkv
+  "$VCONV" -H clip.mkv >out 2>&1; assert_eq $? 0 code
+  assert_eq "$(probe clip_conv.mp4 stream=codec_name)" h264 codec
+  assert_eq "$(probe clip_conv.mp4 stream=codec_tag_string)" avc1 tag
+  assert_contains "$(cat out)" matériel
+}
+
+test_hw_hevc() {
+  make_clip clip.mkv
+  "$VCONV" -H -x clip.mkv >/dev/null 2>&1; assert_eq $? 0 code
+  assert_eq "$(probe clip_conv.mp4 stream=codec_name)" hevc codec
+  assert_eq "$(probe clip_conv.mp4 stream=codec_tag_string)" hvc1 tag
+}
+
+test_hw_hevc_tenbit() {
+  make_clip clip.mkv --tenbit
+  "$VCONV" -H -x clip.mkv >/dev/null 2>&1; assert_eq $? 0 code
+  assert_eq "$(probe clip_conv.mp4 stream=profile)" "Main 10" profil
+  case "$(probe clip_conv.mp4 stream=pix_fmt)" in yuv420p10le|p010le) ;; *) _fail "pix_fmt" ;; esac
+}
+
+test_hw_preset_warns() {
+  make_clip clip.mkv
+  "$VCONV" -H -p fast clip.mkv >/dev/null 2>err; assert_eq $? 0 code
+  assert_contains "$(cat err)" preset
+}
+
+test_hw_q_range() {
+  make_clip clip.mkv
+  "$VCONV" -H -q 0 clip.mkv >/dev/null 2>&1; assert_ne $? 0 "code q=0"
+  "$VCONV" -H -q 101 clip.mkv >/dev/null 2>&1; assert_ne $? 0 "code q=101"
+  assert_no_file clip_conv.mp4
+}
+
 # --- Lanceur ----------------------------------------------------------------
 
 if [ $# -gt 0 ]; then tests=("$@")
