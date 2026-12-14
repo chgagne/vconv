@@ -63,8 +63,8 @@ app/test.sh                      # bibliothèque Swift VConvCore
 
 ## Qualité de l'encodage matériel
 
-Les valeurs par défaut de l'encodeur matériel (`-q:v` 65 en H.264, 60 en H.265)
-sont provisoires, en attendant une calibration VMAF sur de vraies vidéos.
+Les valeurs par défaut de l'encodeur matériel (`-q:v` 70)
+ont été calibrées par VMAF sur huit extraits variés : voir `docs/calibration.md`.
 
 ## Licence
 
