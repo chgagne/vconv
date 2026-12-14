@@ -2,3 +2,8 @@ calib/
 .build/
 *.app
 build/
+
+# Notes de travail internes (non publiées)
+STATUS.md
+docs/journal.md
+docs/superpowers/
