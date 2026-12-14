@@ -28,7 +28,7 @@
 - [ ] Chaque case se coche ; les choix sont conservés après avoir quitté et relancé VConv.
 - [ ] Avec la petite vidéo, le menu « Résolution max » grise les valeurs égales ou
       supérieures à la sienne.
-- [ ] Ouvrir une vidéo HDR d'iPhone (ou `calib/web/iphone-like-4k-hevc-dv84-hlg.mp4`) :
+- [ ] Ouvrir une vidéo HDR d'iPhone (HLG ou Dolby Vision) :
       la case H.265 est cochée et grisée, avec la mention « Vidéo HDR » ; le fichier
       produit garde les couleurs HDR dans QuickTime.
 
